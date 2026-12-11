@@ -6,9 +6,13 @@ import type { Signal } from '../core/types'
 
 const props = defineProps<{
   signal: Signal | null
-  progress: number
+  markerTime: number
   theme: ThemeName
   palette: CurvePaletteName
+}>()
+
+const emit = defineEmits<{
+  (event: 'seek', value: number): void
 }>()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -17,6 +21,7 @@ let resizeObserver: ResizeObserver | null = null
 let width = 0
 let height = 0
 let rafId = 0
+let dragging = false
 
 const MARGIN = { left: 48, right: 16, top: 18, bottom: 28 }
 
@@ -65,6 +70,42 @@ function drawEmpty(ctx: CanvasRenderingContext2D, color: string): void {
   ctx.fillText('等待函数分析…', width / 2, height / 2)
 }
 
+function timeFromClientX(clientX: number): number | null {
+  const canvas = canvasRef.value
+  const signal = props.signal
+  if (!canvas || !signal || !(signal.t1 > signal.t0)) return null
+  const rect = canvas.getBoundingClientRect()
+  const plotWidth = rect.width - MARGIN.left - MARGIN.right
+  if (plotWidth <= 0) return null
+  const ratio = clamp((clientX - rect.left - MARGIN.left) / plotWidth, 0, 1)
+  return signal.t0 + ratio * (signal.t1 - signal.t0)
+}
+
+function updateFromPointer(clientX: number): void {
+  const next = timeFromClientX(clientX)
+  if (next !== null) emit('seek', next)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging) return
+  updateFromPointer(event.clientX)
+}
+
+function stopDragging(): void {
+  dragging = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', stopDragging)
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!props.signal) return
+  event.preventDefault()
+  dragging = true
+  updateFromPointer(event.clientX)
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', stopDragging)
+}
+
 function draw(): void {
   const ctx = context
   if (!ctx) return
@@ -82,15 +123,36 @@ function draw(): void {
   const tSpan = signal.t1 - signal.t0
   if (!(tSpan > 0)) return
 
+  // 冲激在离散网格上会表现为远高于其余样本的单个/相邻尖峰。
+  // 检测到这种稀疏尖峰时，曲线按普通样本自动缩放，尖峰单独画成箭头，
+  // 这样既保留“面积为 1”的数值，又能像教材插图一样看清冲激。
+  const spikeThreshold = Math.max(1, signal.typicalAbs * 20)
+  let spikeCount = 0
+  const spikeAmpCutoff = signal.maxAbs * 0.25
+  for (let i = 0; i < signal.raw.length; i += 1) {
+    if (Math.abs(signal.raw[i]!) > spikeAmpCutoff) spikeCount += 1
+  }
+  const hasSpike =
+    signal.maxAbs > spikeThreshold &&
+    spikeCount <= Math.max(4, Math.round(signal.raw.length * 0.005))
+
   let minY = Infinity
   let maxY = -Infinity
   for (let i = 0; i < signal.raw.length; i += 1) {
     const value = signal.raw[i]!
+    if (hasSpike && Math.abs(value) > spikeThreshold) continue
     if (value < minY) minY = value
     if (value > maxY) maxY = value
   }
-  if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return
-  if (maxY - minY < 1e-12) {
+  if (
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    minY === Infinity ||
+    maxY === -Infinity
+  ) {
+    minY = -1
+    maxY = 1
+  } else if (maxY - minY < 1e-12) {
     minY -= 1
     maxY += 1
   } else {
@@ -98,6 +160,33 @@ function draw(): void {
     minY -= pad
     maxY += pad
   }
+
+  let spikeTime = 0
+  let spikeSign = 1
+  let spikeArea = 0
+  if (hasSpike) {
+    let timeWeight = 0
+    let absWeight = 0
+    let valueSum = 0
+    let largestIndex = 0
+    let largestAbs = -1
+    for (let i = 0; i < signal.raw.length; i += 1) {
+      const value = signal.raw[i]!
+      if (Math.abs(value) <= spikeThreshold) continue
+      timeWeight += signal.t[i]! * Math.abs(value)
+      absWeight += Math.abs(value)
+      valueSum += value
+      spikeArea += value * signal.dt
+      if (Math.abs(value) > largestAbs) {
+        largestAbs = Math.abs(value)
+        largestIndex = i
+      }
+    }
+    spikeTime = absWeight > 0 ? timeWeight / absWeight : signal.t[largestIndex]!
+    spikeSign = valueSum !== 0 ? Math.sign(valueSum) : Math.sign(signal.raw[largestIndex]!)
+  }
+  const spikeLabel =
+    Math.abs(Math.abs(spikeArea) - 1) < 0.08 ? '冲激（面积≈1）' : '尖峰'
 
   const xToPixel = (t: number) => MARGIN.left + ((t - signal.t0) / tSpan) * plotWidth
   const yToPixel = (value: number) =>
@@ -141,44 +230,112 @@ function draw(): void {
     ctx.stroke()
   }
 
+  const isSpikeSample = (index: number) =>
+    hasSpike && Math.abs(signal.raw[index]!) > spikeThreshold
+
   ctx.beginPath()
+  let pathStarted = false
   for (let i = 0; i < signal.raw.length; i += 1) {
+    if (isSpikeSample(i)) continue
     const x = xToPixel(signal.t[i]!)
     const y = yToPixel(signal.raw[i]!)
-    if (i === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
+    if (!pathStarted) {
+      ctx.moveTo(x, y)
+      pathStarted = true
+    } else {
+      ctx.lineTo(x, y)
+    }
   }
-  ctx.strokeStyle = palette.primary
-  ctx.lineWidth = 1.7
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
-  ctx.shadowColor = palette.primary
-  ctx.shadowBlur = 7
-  ctx.stroke()
-  ctx.shadowBlur = 0
+  if (pathStarted) {
+    ctx.strokeStyle = palette.primary
+    ctx.lineWidth = 1.7
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    ctx.shadowColor = palette.primary
+    ctx.shadowBlur = 7
+    ctx.stroke()
+    ctx.shadowBlur = 0
+  }
 
   if (signal.window === 'hann') {
     ctx.beginPath()
+    pathStarted = false
     for (let i = 0; i < signal.x.length; i += 1) {
+      if (isSpikeSample(i)) continue
       const x = xToPixel(signal.t[i]!)
       const y = yToPixel(signal.x[i]!)
-      if (i === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
+      if (!pathStarted) {
+        ctx.moveTo(x, y)
+        pathStarted = true
+      } else {
+        ctx.lineTo(x, y)
+      }
     }
-    ctx.strokeStyle = palette.amber
-    ctx.globalAlpha = 0.75
-    ctx.lineWidth = 1.2
-    ctx.setLineDash([5, 4])
-    ctx.stroke()
-    ctx.setLineDash([])
-    ctx.globalAlpha = 1
+    if (pathStarted) {
+      ctx.strokeStyle = palette.amber
+      ctx.globalAlpha = 0.75
+      ctx.lineWidth = 1.2
+      ctx.setLineDash([5, 4])
+      ctx.stroke()
+      ctx.setLineDash([])
+      ctx.globalAlpha = 1
+    }
   }
 
-  const index = clamp(Math.floor(props.progress * signal.raw.length), 0, signal.raw.length - 1)
+  const index = clamp(
+    Math.round((props.markerTime - signal.t0) / signal.dt - 0.5),
+    0,
+    signal.raw.length - 1,
+  )
   const currentT = signal.t[index]!
   const currentX = signal.raw[index]!
   const markerX = xToPixel(currentT)
-  const markerY = yToPixel(currentX)
+
+  let spikeArrowTipY = 0
+  if (hasSpike) {
+    const spikeX = xToPixel(spikeTime)
+    const zeroY = clamp(yToPixel(0), MARGIN.top + 4, MARGIN.top + plotHeight - 4)
+    spikeArrowTipY =
+      spikeSign >= 0
+        ? MARGIN.top + 8
+        : MARGIN.top + plotHeight - 8
+
+    ctx.beginPath()
+    ctx.moveTo(spikeX, zeroY)
+    ctx.lineTo(spikeX, spikeArrowTipY)
+    ctx.strokeStyle = palette.amber
+    ctx.lineWidth = 2
+    ctx.lineCap = 'round'
+    ctx.shadowColor = palette.amberGlow
+    ctx.shadowBlur = 8
+    ctx.stroke()
+
+    const head = spikeSign >= 0 ? 1 : -1
+    ctx.beginPath()
+    ctx.moveTo(spikeX - 5, spikeArrowTipY + head * 8)
+    ctx.lineTo(spikeX, spikeArrowTipY)
+    ctx.lineTo(spikeX + 5, spikeArrowTipY + head * 8)
+    ctx.stroke()
+    ctx.shadowBlur = 0
+
+    // 标签放在箭头内侧，避免贴近画布顶端时被裁掉；靠近右侧时改为左对齐。
+    const labelRightSide = spikeX > MARGIN.left + plotWidth * 0.62
+    const labelX = labelRightSide ? spikeX - 10 : spikeX + 10
+    const labelY =
+      spikeSign >= 0
+        ? Math.min(spikeArrowTipY + 20, MARGIN.top + plotHeight - 16)
+        : Math.max(spikeArrowTipY - 20, MARGIN.top + 16)
+    const labelBaseline = spikeSign >= 0 ? 'top' : 'bottom'
+
+    ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif'
+    ctx.fillStyle = palette.amber
+    ctx.textAlign = labelRightSide ? 'right' : 'left'
+    ctx.textBaseline = labelBaseline
+    ctx.fillText(spikeLabel, labelX, labelY)
+  }
+
+  const currentIsSpike = isSpikeSample(index)
+  const markerY = currentIsSpike ? spikeArrowTipY : yToPixel(currentX)
 
   ctx.beginPath()
   ctx.moveTo(markerX, MARGIN.top)
@@ -234,7 +391,7 @@ function draw(): void {
 }
 
 watch(() => props.signal, scheduleDraw)
-watch(() => props.progress, scheduleDraw)
+watch(() => props.markerTime, scheduleDraw)
 watch(() => props.theme, scheduleDraw)
 watch(() => props.palette, scheduleDraw)
 
@@ -245,13 +402,20 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  stopDragging()
   resizeObserver?.disconnect()
   if (rafId) cancelAnimationFrame(rafId)
 })
 </script>
 
 <template>
-  <canvas ref="canvasRef" class="plot-canvas" aria-label="时域信号预览" />
+  <canvas
+    ref="canvasRef"
+    class="plot-canvas"
+    aria-label="时域信号预览，点击或拖动可设置当前时间 t"
+    title="点击或拖动设置当前时间 t"
+    @pointerdown="onPointerDown"
+  />
 </template>
 
 <style scoped>
@@ -261,5 +425,7 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: 100%;
+  cursor: crosshair;
+  touch-action: none;
 }
 </style>

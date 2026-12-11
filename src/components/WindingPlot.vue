@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { clamp, formatNumber, niceStep } from '../core/format'
+import { clamp, formatAxis, formatNumber, niceStep } from '../core/format'
 import { canvasTheme, type CurvePaletteName, type ThemeName } from '../core/theme'
 import type { PrefixCentroid, Signal, Winding } from '../core/types'
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   winding: Winding | null
   centroid: PrefixCentroid | null
   progress: number
+  markerTime: number
   showSamples: boolean
   theme: ThemeName
   palette: CurvePaletteName
@@ -91,13 +92,47 @@ function draw(): void {
   }
 
   const n = signal.t.length
-  const radius = winding.viewRadius > 0 ? winding.viewRadius : 1
+  const actualRadius = winding.viewRadius > 0 ? winding.viewRadius : 1
+
+  // 冲激的复平面点会远大于质心。若直接按 |z| 缩放，质心会缩成一个点，
+  // 因此检测到稀疏尖峰时改为按普通样本的幅度缩放，并把尖峰截断在视图边缘。
+  const spikeThreshold = Math.max(1, signal.typicalAbs * 20)
+  let spikeCount = 0
+  const spikeAmpCutoff = signal.maxAbs * 0.25
+  for (let i = 0; i < signal.raw.length; i += 1) {
+    if (Math.abs(signal.raw[i]!) > spikeAmpCutoff) spikeCount += 1
+  }
+  const hasSpike =
+    signal.maxAbs > spikeThreshold &&
+    spikeCount <= Math.max(4, Math.round(signal.raw.length * 0.005))
+  let nonSpikeMaxAbs = 0
+  if (hasSpike) {
+    for (let i = 0; i < signal.raw.length; i += 1) {
+      const value = Math.abs(signal.raw[i]!)
+      if (value <= spikeThreshold && value > nonSpikeMaxAbs) nonSpikeMaxAbs = value
+    }
+  }
+  const centroidMag = Math.hypot(winding.centroidRe, winding.centroidIm)
+  const radius = hasSpike
+    ? Math.max(nonSpikeMaxAbs * 1.18, centroidMag * 4, 0.5)
+    : actualRadius
+  const clipped = hasSpike && radius < actualRadius
+
   const available = Math.max(1, Math.min(width, height) / 2 - 24)
   const scale = available / radius
   const cx = width / 2
   const cy = height / 2
   const xToPixel = (real: number) => cx + real * scale
   const yToPixel = (imaginary: number) => cy - imaginary * scale
+  const clipLimit = radius * 0.96
+  const project = (real: number, imaginary: number): [number, number, boolean] => {
+    const magnitude = Math.hypot(real, imaginary)
+    if (magnitude > clipLimit) {
+      const factor = clipLimit / magnitude
+      return [cx + real * factor * scale, cy - imaginary * factor * scale, true]
+    }
+    return [cx + real * scale, cy - imaginary * scale, false]
+  }
 
   const gridStep = niceStep(radius * 2, 6)
   ctx.save()
@@ -131,13 +166,29 @@ function draw(): void {
   ctx.lineTo(cx, height)
   ctx.stroke()
 
+  // 坐标轴刻度短线；数字标签在裁剪区域外统一绘制。
+  ctx.strokeStyle = palette.axis
+  ctx.lineWidth = 1
+  for (let value = Math.ceil(-radius / gridStep) * gridStep; value <= radius; value += gridStep) {
+    if (Math.abs(value) < gridStep * 1e-9) continue
+    const x = xToPixel(value)
+    const y = yToPixel(value)
+    ctx.beginPath()
+    ctx.moveTo(x, cy - 3)
+    ctx.lineTo(x, cy + 3)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(cx - 3, y)
+    ctx.lineTo(cx + 3, y)
+    ctx.stroke()
+  }
+
   const endIndex = clamp(Math.floor(props.progress * n), 1, n)
 
   if (props.progress < 0.999) {
     ctx.beginPath()
     for (let k = 0; k < n; k += 1) {
-      const x = xToPixel(winding.z[2 * k]!)
-      const y = yToPixel(winding.z[2 * k + 1]!)
+      const [x, y] = project(winding.z[2 * k]!, winding.z[2 * k + 1]!)
       if (k === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
     }
@@ -150,9 +201,14 @@ function draw(): void {
   for (let start = 0; start < endIndex; start += chunkSize) {
     const chunkEnd = Math.min(endIndex - 1, start + chunkSize)
     ctx.beginPath()
-    ctx.moveTo(xToPixel(winding.z[2 * start]!), yToPixel(winding.z[2 * start + 1]!))
+    const [startX, startY] = project(
+      winding.z[2 * start]!,
+      winding.z[2 * start + 1]!,
+    )
+    ctx.moveTo(startX, startY)
     for (let k = start + 1; k <= chunkEnd; k += 1) {
-      ctx.lineTo(xToPixel(winding.z[2 * k]!), yToPixel(winding.z[2 * k + 1]!))
+      const [x, y] = project(winding.z[2 * k]!, winding.z[2 * k + 1]!)
+      ctx.lineTo(x, y)
     }
     const middle = (start + chunkEnd) / 2
     ctx.strokeStyle = colorFor(middle / Math.max(1, n - 1), palette)
@@ -165,14 +221,9 @@ function draw(): void {
   if (props.showSamples) {
     const stride = Math.max(1, Math.floor(n / 220))
     for (let k = 0; k < endIndex; k += stride) {
+      const [x, y] = project(winding.z[2 * k]!, winding.z[2 * k + 1]!)
       ctx.beginPath()
-      ctx.arc(
-        xToPixel(winding.z[2 * k]!),
-        yToPixel(winding.z[2 * k + 1]!),
-        1.55,
-        0,
-        Math.PI * 2,
-      )
+      ctx.arc(x, y, 1.55, 0, Math.PI * 2)
       ctx.fillStyle = colorFor(k / Math.max(1, n - 1), palette)
       ctx.globalAlpha = 0.62
       ctx.fill()
@@ -180,9 +231,16 @@ function draw(): void {
     ctx.globalAlpha = 1
   }
 
-  const currentIndex = endIndex - 1
-  const currentX = xToPixel(winding.z[2 * currentIndex]!)
-  const currentY = yToPixel(winding.z[2 * currentIndex + 1]!)
+  const markerIndex = clamp(
+    Math.round((props.markerTime - signal.t0) / signal.dt - 0.5),
+    0,
+    n - 1,
+  )
+  const currentIndex = Math.min(endIndex - 1, markerIndex)
+  const [currentX, currentY] = project(
+    winding.z[2 * currentIndex]!,
+    winding.z[2 * currentIndex + 1]!,
+  )
 
   const centroid = props.centroid
   if (centroid && Number.isFinite(centroid.centroidRe) && Number.isFinite(centroid.centroidIm)) {
@@ -254,6 +312,28 @@ function draw(): void {
   ctx.restore()
 
   ctx.fillStyle = palette.muted
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'
+  for (let value = Math.ceil(-radius / gridStep) * gridStep; value <= radius; value += gridStep) {
+    if (Math.abs(value) < gridStep * 1e-9) continue
+    const tickLabel = formatAxis(value, gridStep)
+    const x = xToPixel(value)
+    const y = yToPixel(value)
+    if (x > 22 && x < width - 22) {
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'top'
+      ctx.fillText(tickLabel, x, cy + 5)
+    }
+    if (y > 18 && y < height - 18) {
+      ctx.textAlign = 'right'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(tickLabel, cx - 7, y)
+    }
+  }
+  ctx.textAlign = 'right'
+  ctx.textBaseline = 'top'
+  ctx.fillText('0', cx - 7, cy + 5)
+
+  ctx.fillStyle = palette.muted
   ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace'
   ctx.textAlign = 'right'
   ctx.textBaseline = 'bottom'
@@ -268,12 +348,20 @@ function draw(): void {
     ctx.textBaseline = 'top'
     ctx.fillText(`|z| ≤ ${formatNumber(signal.maxAbs, 3)}`, 14, 12)
   }
+
+  if (clipped) {
+    ctx.fillStyle = palette.amber
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText('冲激点位于无穷远，边缘仅示方向', 14, 28)
+  }
 }
 
 watch(() => props.signal, scheduleDraw)
 watch(() => props.winding, scheduleDraw)
 watch(() => props.centroid, scheduleDraw)
 watch(() => props.progress, scheduleDraw)
+watch(() => props.markerTime, scheduleDraw)
 watch(() => props.showSamples, scheduleDraw)
 watch(() => props.theme, scheduleDraw)
 watch(() => props.palette, scheduleDraw)

@@ -26,6 +26,8 @@ export interface Signal {
   t1: number
   /** max |x_raw(t)| */
   maxAbs: number
+  /** |x_raw| 的中位数，用来识别稀疏冲激 */
+  typicalAbs: number
   rms: number
   window: WindowType
 }

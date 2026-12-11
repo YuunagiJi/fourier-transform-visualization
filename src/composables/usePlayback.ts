@@ -2,6 +2,7 @@ import { onUnmounted, ref, type Ref } from 'vue'
 
 interface PlaybackOptions {
   progress: Ref<number>
+  markerTime: Ref<number>
   omega: Ref<number>
   omegaMin: Ref<number>
   omegaMax: Ref<number>
@@ -14,14 +15,27 @@ interface PlaybackOptions {
 
 type PlayMode = 'none' | 'time' | 'frequency' | 'expand'
 
-const TIME_DURATION_MS = 4200
-const FREQUENCY_SWEEP_SECONDS = 6
-const EXPAND_DURATION_MS = 8000
-const EXPAND_TARGET = 16
-const EXPAND_MIN = 0.02
+// 整体放慢：现在的 1× 对应旧版的 0.5×。
+const TIME_DURATION_MS = 8400
+const FREQUENCY_SWEEP_SECONDS = 12
+const EXPAND_DURATION_MS = 16000
+export const EXPAND_TARGET = 16
+export const EXPAND_MIN = 0.02
+export const EXPAND_SHAPING = 3
 
 export function usePlayback(options: PlaybackOptions) {
-  const { progress, omega, omegaMin, omegaMax, speed, t0, t1, viewMin, viewMax } = options
+  const {
+    progress,
+    markerTime,
+    omega,
+    omegaMin,
+    omegaMax,
+    speed,
+    t0,
+    t1,
+    viewMin,
+    viewMax,
+  } = options
   const playing = ref(false)
   const playMode = ref<PlayMode>('none')
 
@@ -48,6 +62,7 @@ export function usePlayback(options: PlaybackOptions) {
         startProgress + (now - startTimestamp) / (TIME_DURATION_MS / rate),
       )
       progress.value = next
+      markerTime.value = t0.value + next * (t1.value - t0.value)
       if (next >= 1) {
         cancel()
         return
@@ -62,9 +77,9 @@ export function usePlayback(options: PlaybackOptions) {
         1,
         (now - startTimestamp) / (EXPAND_DURATION_MS / rate),
       )
-      const shaping = 3
       const normalized =
-        (1 - Math.exp(-shaping * progress01)) / (1 - Math.exp(-shaping))
+        (Math.exp(EXPAND_SHAPING * progress01) - 1) /
+        (Math.exp(EXPAND_SHAPING) - 1)
       const halfWidth =
         EXPAND_MIN + (EXPAND_TARGET - EXPAND_MIN) * normalized
 
@@ -113,6 +128,7 @@ export function usePlayback(options: PlaybackOptions) {
   function startTime(): void {
     cancel()
     if (progress.value >= 0.999) progress.value = 0
+    markerTime.value = t0.value + progress.value * (t1.value - t0.value)
     startProgress = progress.value
     startTimestamp = performance.now()
     playing.value = true

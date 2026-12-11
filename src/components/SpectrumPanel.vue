@@ -22,6 +22,7 @@ const props = defineProps<{
   markerMagX: number
   markerPhasePrincipal: number
   markerPhaseUnwrapped: number
+  normalized: boolean
   theme: ThemeName
   palette: CurvePaletteName
 }>()
@@ -31,6 +32,7 @@ const emit = defineEmits<{
   (event: 'update:phaseMode', value: PhaseMode): void
   (event: 'update:yMode', value: YAxisMode): void
   (event: 'update:fixedYMax', value: number): void
+  (event: 'update:normalized', value: boolean): void
   (event: 'update:omega', value: number): void
   (event: 'pause'): void
 }>()
@@ -48,8 +50,20 @@ const TWO_PI = 2 * Math.PI
 
 const effectiveOmegaMax = computed(() => props.spectrum?.effectiveOmegaMax ?? 0)
 
+const period = computed(() => {
+  const current = props.signal
+  if (!current) return 0
+  return Math.max(current.t1 - current.t0, 1e-12)
+})
+
+const amplitudeScale = computed(() =>
+  props.normalized && period.value > 0 ? 1 / period.value : 1,
+)
+
+const markerAmplitude = computed(() => props.markerMagX * amplitudeScale.value)
+
 const autoYMax = computed(() => {
-  const maxValue = props.spectrum?.maxMag ?? 0
+  const maxValue = (props.spectrum?.maxMag ?? 0) * amplitudeScale.value
   return maxValue > 0 ? maxValue * 1.12 : 1
 })
 
@@ -95,18 +109,14 @@ const markerPhase = computed(() =>
 )
 
 const markerValue = computed(() =>
-  props.tab === 'magnitude' ? props.markerMagX : markerPhase.value,
+  props.tab === 'magnitude' ? markerAmplitude.value : markerPhase.value,
 )
 
 const overflow = computed(
   () =>
     props.tab === 'magnitude' &&
     props.spectrum !== null &&
-    props.spectrum.maxMag > amplitudeYMax.value * 1.001,
-)
-
-const period = computed(() =>
-  props.signal ? Math.max(props.signal.t1 - props.signal.t0, 0) : 0,
+    props.spectrum.maxMag * amplitudeScale.value > amplitudeYMax.value * 1.001,
 )
 
 const centroidMag = computed(() =>
@@ -246,11 +256,15 @@ function draw(): void {
     const gradient = ctx.createLinearGradient(0, plotTop, 0, baseline)
     gradient.addColorStop(0, palette.fillTop)
     gradient.addColorStop(1, palette.fillBottom)
+    const scale = amplitudeScale.value
 
     ctx.beginPath()
     ctx.moveTo(xToPixel(spectrum.omega[0]!), baseline)
     for (let i = 0; i < spectrum.omega.length; i += 1) {
-      ctx.lineTo(xToPixel(spectrum.omega[i]!), yToPixel(spectrum.magX[i]!))
+      ctx.lineTo(
+        xToPixel(spectrum.omega[i]!),
+        yToPixel(spectrum.magX[i]! * scale),
+      )
     }
     ctx.lineTo(xToPixel(spectrum.omega[spectrum.omega.length - 1]!), baseline)
     ctx.closePath()
@@ -260,7 +274,7 @@ function draw(): void {
     ctx.beginPath()
     for (let i = 0; i < spectrum.omega.length; i += 1) {
       const x = xToPixel(spectrum.omega[i]!)
-      const y = yToPixel(spectrum.magX[i]!)
+      const y = yToPixel(spectrum.magX[i]! * scale)
       if (i === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
     }
@@ -363,14 +377,18 @@ function draw(): void {
   ctx.fillText('ω (rad/s)', plotLeft + plotWidth, height - 10)
   ctx.textAlign = 'left'
   ctx.fillText(
-    props.tab === 'phase' ? '∠X(ω)（π rad）' : '|X(ω)|',
+    props.tab === 'phase'
+      ? '∠X(ω)（π rad）'
+      : props.normalized
+        ? '|X(ω)| / T'
+        : '|X(ω)|',
     plotLeft,
     6,
   )
 
   const label =
     props.tab === 'magnitude'
-      ? `|X| = ${formatNumber(markerValue.value, 3)}`
+      ? `${props.normalized ? '|X|/T' : '|X|'} = ${formatNumber(markerValue.value, 3)}`
       : `∠X = ${formatPi(markerValue.value)}`
   ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
   ctx.fillStyle = palette.amber
@@ -433,9 +451,13 @@ function onFixedYChange(event: Event): void {
 }
 
 function resetFixedFromPeak(): void {
-  const peak = props.spectrum?.maxMag ?? 0
+  const peak = (props.spectrum?.maxMag ?? 0) * amplitudeScale.value
   emit('update:yMode', 'fixed')
   emit('update:fixedYMax', peak > 0 ? Number((peak * 1.08).toPrecision(4)) : 1)
+}
+
+function onNormalizeChange(event: Event): void {
+  emit('update:normalized', (event.target as HTMLInputElement).checked)
 }
 
 watch(() => props.spectrum, scheduleDraw)
@@ -445,6 +467,7 @@ watch(() => props.phaseMode, scheduleDraw)
 watch(() => props.yMode, scheduleDraw)
 watch(() => props.fixedYMax, scheduleDraw)
 watch(() => props.markerMagX, scheduleDraw)
+watch(() => props.normalized, scheduleDraw)
 watch(() => props.markerPhasePrincipal, scheduleDraw)
 watch(() => props.markerPhaseUnwrapped, scheduleDraw)
 watch(() => props.theme, scheduleDraw)
@@ -524,6 +547,14 @@ onUnmounted(() => {
         <button type="button" class="text-button" @click="resetFixedFromPeak">
           用当前峰值
         </button>
+        <label class="normalize-toggle" title="开启后纵轴显示 |X|/T，与左侧质心半径一致">
+          <input
+            type="checkbox"
+            :checked="normalized"
+            @change="onNormalizeChange"
+          />
+          归一化 |X|/T
+        </label>
       </template>
       <template v-else>
         <span class="toolbar-label">相位</span>
@@ -569,8 +600,8 @@ onUnmounted(() => {
         <em>Hz</em>
       </div>
       <div class="readout-item">
-        <span>|X|</span>
-        <strong>{{ formatNumber(markerMagX, 3) }}</strong>
+        <span>{{ normalized ? '|X|/T' : '|X|' }}</span>
+        <strong>{{ formatNumber(markerAmplitude, 3) }}</strong>
       </div>
       <div class="readout-item">
         <span>|C|</span>
@@ -603,6 +634,21 @@ onUnmounted(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
+}
+
+.panel-header h2 {
+  margin: 0.04rem 0 0;
+  color: var(--text-strong);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.panel-header .eyebrow {
+  color: var(--accent-cyan);
+  font-size: 0.62rem;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
 }
 
 .tab-row {
@@ -649,6 +695,20 @@ onUnmounted(() => {
 .toolbar-hint {
   font-size: 0.72rem;
   opacity: 0.8;
+}
+
+.normalize-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.normalize-toggle input {
+  accent-color: var(--accent-cyan);
 }
 
 .segmented {

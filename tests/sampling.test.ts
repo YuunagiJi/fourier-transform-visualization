@@ -24,6 +24,7 @@ describe('sampling with Signals and Systems helpers', () => {
     for (let k = 0; k < signal.raw.length; k += 1) area += signal.raw[k]! * signal.dt
     expect(area).toBeCloseTo(1, 2)
     expect(signal.maxAbs).toBeGreaterThan(1)
+    expect(signal.typicalAbs).toBe(0)
     expect(signal.raw[signal.raw.length / 2]).toBeGreaterThan(signal.maxAbs * 0.99)
   })
 

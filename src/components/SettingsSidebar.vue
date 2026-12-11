@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { formatNumber } from '../core/format'
+import { ref } from 'vue'
+import type { Preset } from '../core/presets'
 import {
   CURVE_PALETTE_OPTIONS,
   type CurvePaletteName,
@@ -8,52 +8,29 @@ import {
 import type { WindowType } from '../core/types'
 
 const props = defineProps<{
-  viewMin: number
-  viewMax: number
-  omegaMax: number
   samples: number
   windowType: WindowType
   showSamples: boolean
   palette: CurvePaletteName
+  presets: Preset[]
+  currentPresetId: string
 }>()
 
 const emit = defineEmits<{
-  (event: 'update:viewMin', value: number): void
-  (event: 'update:viewMax', value: number): void
-  (event: 'update:omegaMax', value: number): void
   (event: 'update:samples', value: number): void
   (event: 'update:windowType', value: WindowType): void
   (event: 'update:showSamples', value: boolean): void
   (event: 'update:palette', value: CurvePaletteName): void
+  (event: 'addPreset', name: string): void
+  (event: 'deletePreset', id: string): void
+  (event: 'reorderPresets', from: number, to: number): void
+  (event: 'selectPreset', id: string): void
   (event: 'close'): void
 }>()
 
-const omegaMaxHz = computed(() => props.omegaMax / (2 * Math.PI))
-
-function readNumber(event: Event, fallback: number): number | null {
-  const input = event.target as HTMLInputElement
-  const value = Number(input.value)
-  if (!Number.isFinite(value)) {
-    input.value = formatNumber(fallback, 3)
-    return null
-  }
-  return value
-}
-
-function onViewMinChange(event: Event): void {
-  const value = readNumber(event, props.viewMin)
-  if (value !== null) emit('update:viewMin', value)
-}
-
-function onViewMaxChange(event: Event): void {
-  const value = readNumber(event, props.viewMax)
-  if (value !== null) emit('update:viewMax', value)
-}
-
-function onOmegaMaxChange(event: Event): void {
-  const value = readNumber(event, props.omegaMax)
-  if (value !== null) emit('update:omegaMax', value)
-}
+const newPresetName = ref('')
+const draggingIndex = ref<number | null>(null)
+const dragOverIndex = ref<number | null>(null)
 
 function onSamplesChange(event: Event): void {
   const value = Number((event.target as HTMLSelectElement).value)
@@ -76,9 +53,41 @@ function onPaletteChange(event: Event): void {
   }
 }
 
-function resetTimeRange(): void {
-  emit('update:viewMin', -4)
-  emit('update:viewMax', 4)
+function addPreset(): void {
+  emit('addPreset', newPresetName.value)
+  newPresetName.value = ''
+}
+
+function onDragStart(index: number, event: DragEvent): void {
+  draggingIndex.value = index
+  dragOverIndex.value = index
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(index))
+  }
+}
+
+function onDragOver(index: number, event: DragEvent): void {
+  event.preventDefault()
+  dragOverIndex.value = index
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+function onDrop(index: number, event: DragEvent): void {
+  event.preventDefault()
+  const from =
+    draggingIndex.value ??
+    Number(event.dataTransfer?.getData('text/plain') ?? Number.NaN)
+  if (Number.isFinite(from) && from !== index) {
+    emit('reorderPresets', from, index)
+  }
+  draggingIndex.value = null
+  dragOverIndex.value = null
+}
+
+function onDragEnd(): void {
+  draggingIndex.value = null
+  dragOverIndex.value = null
 }
 </script>
 
@@ -93,7 +102,7 @@ function resetTimeRange(): void {
       <header class="settings-header">
         <div>
           <span class="eyebrow">设置</span>
-          <h2 id="settings-title">高级设置</h2>
+          <h2 id="settings-title">显示与分析</h2>
         </div>
         <button
           type="button"
@@ -106,66 +115,8 @@ function resetTimeRange(): void {
       </header>
 
       <p class="settings-intro">
-        这里放不常用的分析参数。时间滑块的范围是固定视图，不会随着区间输入自动放大；需要更大范围时在下面修改。
+        这里放外观、示例函数和分析参数等显示与分析选项。
       </p>
-
-      <section class="settings-section">
-        <div class="section-title">
-          <h3>时间轴范围</h3>
-          <button type="button" class="text-button" @click="resetTimeRange">
-            恢复默认 [-4, 4]
-          </button>
-        </div>
-        <div class="field-row">
-          <label>
-            <span>最小 t</span>
-            <input
-              class="number-input"
-              type="number"
-              step="0.1"
-              :value="formatNumber(viewMin, 3)"
-              @change="onViewMinChange"
-            />
-          </label>
-          <label>
-            <span>最大 t</span>
-            <input
-              class="number-input"
-              type="number"
-              step="0.1"
-              :value="formatNumber(viewMax, 3)"
-              @change="onViewMaxChange"
-            />
-          </label>
-        </div>
-        <p class="section-note">
-          当前滑块：{{ formatNumber(viewMin, 3) }} 到 {{ formatNumber(viewMax, 3) }} s。
-          时间区间 t₀ / t₁ 会被限制在这个范围内。
-        </p>
-      </section>
-
-      <section class="settings-section">
-        <div class="section-title">
-          <h3>频率显示范围</h3>
-        </div>
-        <div class="field-row">
-          <label>
-            <span>± ω 上限</span>
-            <input
-              class="number-input"
-              type="number"
-              min="0.01"
-              step="0.1"
-              :value="formatNumber(omegaMax, 4)"
-              @change="onOmegaMaxChange"
-            />
-          </label>
-        </div>
-        <p class="section-note">
-          双边范围：[-{{ formatNumber(omegaMax, 3) }}, +{{ formatNumber(omegaMax, 3) }}] rad/s，
-          即 ±{{ formatNumber(omegaMaxHz, 3) }} Hz。负频率会反向缠绕。
-        </p>
-      </section>
 
       <section class="settings-section">
         <div class="section-title">
@@ -188,6 +139,69 @@ function resetTimeRange(): void {
         <p class="section-note">
           只改变曲线和频谱的主色，网格、文字、质心和相位标记仍保持高对比度。
           浅色/深色主题在右上角切换。
+        </p>
+      </section>
+
+      <section class="settings-section">
+        <div class="section-title">
+          <h3>示例函数</h3>
+          <span class="section-note">{{ presets.length }} 个</span>
+        </div>
+        <div class="preset-add-row">
+          <input
+            v-model="newPresetName"
+            class="text-input"
+            type="text"
+            placeholder="新示例名称（可选）"
+            aria-label="新示例名称"
+            @keydown.enter.prevent="addPreset"
+          />
+          <button type="button" class="text-button" @click="addPreset">
+            添加当前配置
+          </button>
+        </div>
+        <ul class="preset-list">
+          <li
+            v-for="(preset, index) in presets"
+            :key="preset.id"
+            class="preset-item"
+            :class="{
+              current: preset.id === currentPresetId,
+              dragging: draggingIndex === index,
+              'drag-over': dragOverIndex === index && draggingIndex !== index,
+            }"
+            draggable="true"
+            @dragstart="onDragStart(index, $event)"
+            @dragover="onDragOver(index, $event)"
+            @drop="onDrop(index, $event)"
+            @dragend="onDragEnd"
+          >
+            <span class="drag-handle" title="拖动调整顺序">⠿</span>
+            <div class="preset-copy">
+              <strong>{{ preset.name }}</strong>
+              <span>{{ preset.expression }}</span>
+            </div>
+            <button
+              type="button"
+              class="preset-action load"
+              @click="emit('selectPreset', preset.id)"
+            >
+              载入
+            </button>
+            <button
+              type="button"
+              class="preset-action delete"
+              :disabled="presets.length <= 1"
+              :aria-label="`删除示例 ${preset.name}`"
+              @click="emit('deletePreset', preset.id)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+        <p class="section-note">
+          拖动左侧手柄排序；「添加当前配置」会保存当前表达式、时间区间和频率范围等配置。
+          列表保存在浏览器本地。
         </p>
       </section>
 
@@ -361,6 +375,134 @@ function resetTimeRange(): void {
   color: var(--text-faint);
   font-size: 0.7rem;
   line-height: 1.6;
+}
+
+.preset-add-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.preset-add-row .text-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.38rem 0.5rem;
+  font-size: 0.74rem;
+  font-family: var(--sans);
+}
+
+.preset-add-row .text-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.preset-list {
+  list-style: none;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  max-height: 16rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.preset-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.32rem 0.38rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-weak);
+  transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+
+.preset-item.current {
+  border-color: var(--cyan-soft-border);
+  background: var(--cyan-soft-bg);
+}
+
+.preset-item.dragging {
+  opacity: 0.45;
+}
+
+.preset-item.drag-over {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 2px var(--cyan-soft-bg);
+}
+
+.drag-handle {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  cursor: grab;
+  font-size: 0.9rem;
+  line-height: 1;
+  user-select: none;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.preset-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+}
+
+.preset-copy strong {
+  color: var(--text-strong);
+  font-size: 0.72rem;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preset-copy span {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preset-action {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  padding: 0.12rem 0.18rem;
+  cursor: pointer;
+}
+
+.preset-action:hover {
+  color: var(--text-strong);
+}
+
+.preset-action.load {
+  color: var(--accent-cyan);
+}
+
+.preset-action.delete {
+  color: var(--text-faint);
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.preset-action.delete:hover {
+  color: var(--danger);
+}
+
+.preset-action:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .checkbox {

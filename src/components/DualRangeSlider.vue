@@ -10,19 +10,22 @@ const props = withDefaults(
     step?: number
     minGap?: number
     disabled?: boolean
+    current?: number
   }>(),
   {
     step: 0.01,
     minGap: 0.01,
     disabled: false,
+    current: undefined,
   },
 )
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: [number, number]): void
+  (event: 'update:current', value: number): void
 }>()
 
-type Handle = 'start' | 'end'
+type Handle = 'start' | 'end' | 'current'
 
 const trackRef = ref<HTMLElement | null>(null)
 const dragging = ref<Handle | null>(null)
@@ -30,6 +33,14 @@ const dragging = ref<Handle | null>(null)
 const span = computed(() => Math.max(props.max - props.min, 1e-12))
 const startPercent = computed(() => ((props.modelValue[0] - props.min) / span.value) * 100)
 const endPercent = computed(() => ((props.modelValue[1] - props.min) / span.value) * 100)
+const currentValue = computed(() =>
+  clamp(
+    props.current ?? (props.modelValue[0] + props.modelValue[1]) / 2,
+    props.modelValue[0],
+    props.modelValue[1],
+  ),
+)
+const currentPercent = computed(() => ((currentValue.value - props.min) / span.value) * 100)
 
 function roundValue(value: number): number {
   const stepped = Math.round((value - props.min) / props.step) * props.step + props.min
@@ -49,10 +60,14 @@ function commit(handle: Handle, value: number): void {
     const next = clamp(value, props.min, end - props.minGap)
     if (Math.abs(next - start) < 1e-9) return
     emit('update:modelValue', [next, end])
-  } else {
+  } else if (handle === 'end') {
     const next = clamp(value, start + props.minGap, props.max)
     if (Math.abs(next - end) < 1e-9) return
     emit('update:modelValue', [start, next])
+  } else {
+    const next = clamp(value, start, end)
+    if (Math.abs(next - currentValue.value) < 1e-9) return
+    emit('update:current', next)
   }
 }
 
@@ -86,20 +101,34 @@ function onTrackPointerDown(event: PointerEvent): void {
   if (props.disabled) return
   event.preventDefault()
   const value = valueFromClientX(event.clientX)
-  const startDistance = Math.abs(value - props.modelValue[0])
-  const endDistance = Math.abs(value - props.modelValue[1])
-  beginDrag(startDistance <= endDistance ? 'start' : 'end', event.clientX)
+  const distances: Array<{ handle: Handle; distance: number }> = [
+    { handle: 'start', distance: Math.abs(value - props.modelValue[0]) },
+    { handle: 'end', distance: Math.abs(value - props.modelValue[1]) },
+  ]
+  if (props.current !== undefined) {
+    distances.push({
+      handle: 'current',
+      distance: Math.abs(value - currentValue.value),
+    })
+  }
+  distances.sort((a, b) => a.distance - b.distance)
+  beginDrag(distances[0]!.handle, event.clientX)
 }
 
 function onHandleKeydown(handle: Handle, event: KeyboardEvent): void {
   if (props.disabled) return
   const [start, end] = props.modelValue
+  const value = handle === 'start' ? start : handle === 'end' ? end : currentValue.value
   let next: number | null = null
 
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = (handle === 'start' ? start : end) - props.step
-  if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = (handle === 'start' ? start : end) + props.step
-  if (event.key === 'Home') next = handle === 'start' ? props.min : start + props.minGap
-  if (event.key === 'End') next = handle === 'start' ? end - props.minGap : props.max
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = value - props.step
+  if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = value + props.step
+  if (event.key === 'Home') {
+    next = handle === 'start' ? props.min : handle === 'end' ? start + props.minGap : start
+  }
+  if (event.key === 'End') {
+    next = handle === 'start' ? end - props.minGap : handle === 'end' ? props.max : end
+  }
 
   if (next === null) return
   event.preventDefault()
@@ -148,6 +177,21 @@ onUnmounted(stopDragging)
         :class="{ active: dragging === 'end' }"
         @pointerdown="onHandlePointerDown('end', $event)"
         @keydown="onHandleKeydown('end', $event)"
+      />
+      <button
+        v-if="current !== undefined"
+        class="current-handle"
+        type="button"
+        role="slider"
+        :aria-valuemin="modelValue[0]"
+        :aria-valuemax="modelValue[1]"
+        :aria-valuenow="currentValue"
+        aria-label="当前时间点 t"
+        title="拖动选择当前时间 t"
+        :style="{ left: `${currentPercent}%` }"
+        :class="{ active: dragging === 'current' }"
+        @pointerdown="onHandlePointerDown('current', $event)"
+        @keydown="onHandleKeydown('current', $event)"
       />
     </div>
 
@@ -205,7 +249,41 @@ onUnmounted(stopDragging)
   transform: translate(-50%, -50%);
   cursor: grab;
   touch-action: none;
+  z-index: 3;
   transition: box-shadow 120ms ease, transform 120ms ease;
+}
+
+.current-handle {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--panel-strong);
+  border-radius: 6px;
+  background: var(--accent-amber);
+  box-shadow:
+    0 0 0 1px rgba(180, 83, 9, 0.25),
+    0 2px 9px rgba(0, 0, 0, 0.32);
+  transform: translate(-50%, -50%);
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+  transition: box-shadow 120ms ease, transform 120ms ease;
+}
+
+.current-handle:hover,
+.current-handle.active {
+  transform: translate(-50%, -50%) scale(1.12);
+  box-shadow:
+    0 0 0 4px var(--warn-bg),
+    0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+.current-handle:focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: 3px;
 }
 
 .range-handle:hover,

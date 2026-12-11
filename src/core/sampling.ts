@@ -26,11 +26,13 @@ export function sampleSignal(spec: AnalysisSpec): Signal {
   const fn = compileRealFunction(spec.expression)
 
   // 课程里常用的冲激/阶跃函数。
-  // 理想的 δ(t) 无法直接采样，这里用宽度随分析区间自适应、总面积为 1 的窄高斯近似。
-  const deltaSigma = Math.max(T / 120, dt * 1.5)
-  const delta = (value: number): number =>
-    Math.exp(-(value * value) / (2 * deltaSigma * deltaSigma)) /
-    (Math.sqrt(2 * Math.PI) * deltaSigma)
+  // 理想 δ(t) 无法直接采样。这里用半宽为一个采样间隔的三角核：
+  // 在网格上离散积分面积恰好为 1，且比宽高斯更接近真正的冲激。
+  const delta = (value: number): number => {
+    const distance = Math.abs(value)
+    if (distance >= dt) return 0
+    return (1 - distance / dt) / dt
+  }
   const step = (value: number): number => (value >= 0 ? 1 : 0)
   const helpers = {
     delta,
@@ -65,6 +67,14 @@ export function sampleSignal(spec: AnalysisSpec): Signal {
     sumSquares += value * value
   }
 
+  const absoluteValues = Array.from(raw, (value) => Math.abs(value)).sort(
+    (a, b) => a - b,
+  )
+  const typicalAbs =
+    absoluteValues.length > 0
+      ? absoluteValues[Math.floor((absoluteValues.length - 1) / 2)]!
+      : 0
+
   return {
     t,
     raw,
@@ -73,6 +83,7 @@ export function sampleSignal(spec: AnalysisSpec): Signal {
     t0,
     t1,
     maxAbs,
+    typicalAbs,
     rms: Math.sqrt(sumSquares / samples),
     window: spec.window,
   }
