@@ -1,0 +1,25 @@
+{
+  "name": "fourier-winding-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "katex": "^0.19.1",
+    "mathjs": "^15.3.0",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.1"
+  }
+}
